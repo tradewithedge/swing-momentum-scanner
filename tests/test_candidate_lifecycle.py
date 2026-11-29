@@ -525,4 +525,3 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(record["trigger_reference_level"], 110.0)
         self.assertEqual(record["history"][1]["trigger_reference_level"], 100.0)
         self.assertEqual(record["history"][3]["event"], "REDISCOVERED")
-
