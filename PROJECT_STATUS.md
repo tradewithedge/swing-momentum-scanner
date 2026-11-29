@@ -2,7 +2,7 @@
 
 **Status date:** 2026-11-30
 **Repository:** `tradewithedge/swing-momentum-scanner`
-**App build in this revision:** `v7.12.0-P2F3-LIFECYCLE-HARDENING`
+**App build in this revision:** `v7.13.0-P2G1-VALIDATION-FOUNDATION`
 **Scoring/data compatibility key:** `v7.4.5-P2C-FREEZE`
 
 ## Executive status
@@ -46,7 +46,7 @@ The project has largely completed the **reliable scanner** stage and is advanced
 | Candidate lifecycle | **P2F.3 completed and accepted** | P2F.1 and P2F.2 foundations retained. Accepted on 2026-11-30 MYT |
 | Alpaca shadow benchmark | Planned | External connection tested |
 | IBKR portfolio/execution layer | Planned | External connection tested |
-| Historical validation | P2G.1 design authorized | Implementation awaits proposal approval. P2G.2 remains planned |
+| Historical validation | P2G.1 foundation implemented | Acceptance pending. P2G.2 remains planned |
 | Automated lifecycle regression suite | Available | Run `python -m unittest discover -s tests -v` from the repository root |
 | Calibration | Planned | Phase 2H |
 | Portfolio risk | Planned | Phase 2I |
@@ -147,7 +147,7 @@ It correctly identified the frozen baseline, compatibility key, Candidate/Entry/
 
 ## Immediate sequence
 
-1. P2G.1 — Validation Data Foundation. Design is authorized. Implementation awaits proposal approval.
+1. P2G.1 — Validation Data Foundation. Offline replay and the archive are implemented. Acceptance is pending.
 2. P2G.2 — Historical Outcome Engine.
 3. Forward Test Lab.
 4. P2H — Calibration.

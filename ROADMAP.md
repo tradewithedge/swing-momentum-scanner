@@ -1,7 +1,7 @@
 # Regime-Aware Swing Momentum Scanner — Roadmap
 
 **Status date:** 2026-11-30
-**App build in this revision:** `v7.12.0-P2F3-LIFECYCLE-HARDENING`
+**App build in this revision:** `v7.13.0-P2G1-VALIDATION-FOUNDATION`
 
 ## Roadmap principle
 
@@ -78,7 +78,7 @@ Current roles remain frozen during benchmark:
 
 # Phase 2G — Historical Validation / Backtesting
 
-P2G.1 Validation Data Foundation is the current milestone. Audit, architecture, and proposal are authorized. Implementation awaits explicit approval. The phase will establish reproducible completed-session snapshots, point-in-time data provenance where available, and no-lookahead checks.
+P2G.1 Validation Data Foundation is the current milestone. Offline replay and the validation archive are implemented. Acceptance is pending. The phase will establish reproducible completed-session snapshots, point-in-time data provenance where available, and no-lookahead checks.
 
 P2G.2 Historical Outcome Engine remains planned and follows the accepted P2G.1 foundation. Validate Candidate grade, Entry grade, regime, RS, stress resilience, contextual volume, extension, ATR, setup type, stop geometry, event proximity and data-confidence states.
 

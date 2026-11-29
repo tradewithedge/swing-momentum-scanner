@@ -1,7 +1,7 @@
 # Regime-Aware Swing Momentum Scanner — Validation Plan
 
 **Primary phase:** 2G Historical Validation / Backtesting  
-**Status:** Planned
+**Status:** P2G.1 implemented, pending acceptance. P2G.2 remains planned.
 
 ## Objective
 
@@ -269,3 +269,24 @@ Every conclusion should be classified as:
 - inconclusive
 - rejected
 - future research
+
+## P2G.1 offline validation archive
+
+Use a Git checkout with the repository requirements installed. Prepare an evidence bundle as JSON with keys `context`, `rosters`, `members`, `bars`, and `events`. The executable synthetic example is `bundle()` in `tests/test_validation_archive.py`. From the repository root:
+
+```sh
+python validation_store.py validation.sqlite --capture bundle.json
+python validation_store.py validation.sqlite --verify SNAPSHOT_ID
+python validation_store.py validation.sqlite --export SNAPSHOT_ID > snapshot.json
+```
+
+Use the capture command with `--supersedes PREVIOUS_ID` to link a correction. Verification reloads the selected inputs and calculates the entire snapshot again offline. Retain the database on persistent storage. A consistent SQLite backup or exported JSON preserves the full manifest, selected inputs, and outputs. Keep validation files outside the live scanner state directory.
+
+- Supply the actual Git commit of the scanner/replay code. The entry point compares the executable source files to the named revision before launching an isolated worker. Use the same dependencies to reproduce the identity.
+- The context fixes the UTC cutoff, XNYS trading date, inclusive history start, universe ID, and capture configuration. Match the actual per-symbol and benchmark warm-up histories used by the live scan, including VIX history. Coverage requires SPY history for its 126-session return.
+- Each input carries a source, timezone-aware availability and retrieval timestamps, and POINT_IN_TIME, RECONSTRUCTED, or UNKNOWN evidence status. Availability denotes when this particular version was demonstrably available. For retrospective research with an assumed cutoff, explicitly mark reconstructed evidence. Unknown availability cannot support an as-of join. Omit unavailable inputs and retain their roster members as missing. Retain dated source records independently. Source assertions in imported JSON require upstream verification.
+- Bars declare the adjustment basis, adjustment evidence vintage, provenance, adjustment availability, feed, provider, and either an exchange-close timestamp or a dated session label. A later-adjusted series requires reconstructed status. Use the live provider roles. Archive imports do not promote providers. Symbol histories and benchmark inputs must use the same price basis as their live equivalents for a parity comparison.
+- Membership is keyed by stable instrument ID, universe and effective start; effective end is exclusive. Record ticker histories as successive intervals. For genuinely unknown roster size use incomplete coverage. A complete roster lists expected security IDs and identifies its source and vintage. List suspended, delisted and unavailable instruments explicitly where relevant to that session.
+- Event revisions carry the contemporary earnings schedule and certainty, including known future scheduled events. Market-wide rows preserve price readiness separately from the event assessment. Missing evidence yields UNKNOWN. Event-safe fills or trades cannot be inferred.
+- The archive saves one immutable record per manifest hash, including input hashes, dependency versions, source commit, calendar, configuration, coverage and signal hash. Every expected member has a row or a missing-member reason. Inspect ranking completeness and evidence class before pooling observations. Partial ranks describe only the observed cross section.
+- Lifecycle storage is independent. P2G.1 captures no subsequent outcomes. Acceptance uses synthetic parity, cutoff, immutability, corruption, restore and network-denial tests; real historical point-in-time coverage is a separate data-acquisition question.
