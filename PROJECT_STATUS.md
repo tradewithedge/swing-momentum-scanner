@@ -1,6 +1,6 @@
 # Regime-Aware Swing Momentum Scanner — Project Status
 
-**Status date:** 2026-11-29
+**Status date:** 2026-11-30
 **Repository:** `tradewithedge/swing-momentum-scanner`
 **App build in this revision:** `v7.12.0-P2F3-LIFECYCLE-HARDENING`
 **Scoring/data compatibility key:** `v7.4.5-P2C-FREEZE`
@@ -43,10 +43,10 @@ The project has largely completed the **reliable scanner** stage and is advanced
 | Responsive UX | Completed | Phase 2E.1 |
 | Decision-first ticker UX | Completed | Phase 2E.2 |
 | Final scanner UX | Implemented | P2E.3 formal acceptance evidence is still open |
-| Candidate lifecycle | P2F.3 implemented in this revision | P2F.1 and P2F.2 foundations retained. P2F.3 acceptance is pending |
+| Candidate lifecycle | **P2F.3 completed and accepted** | P2F.1 and P2F.2 foundations retained. Accepted on 2026-11-30 MYT |
 | Alpaca shadow benchmark | Planned | External connection tested |
 | IBKR portfolio/execution layer | Planned | External connection tested |
-| Historical validation | Major work remaining | Phase 2G |
+| Historical validation | P2G.1 design authorized | Implementation awaits proposal approval. P2G.2 remains planned |
 | Automated lifecycle regression suite | Available | Run `python -m unittest discover -s tests -v` from the repository root |
 | Calibration | Planned | Phase 2H |
 | Portfolio risk | Planned | Phase 2I |
@@ -141,16 +141,19 @@ It correctly identified the frozen baseline, compatibility key, Candidate/Entry/
 
 **Continuity status: PASS / FREEZE.**
 
+## Accepted P2F.3 baseline
+
+[Accepted commit `9a409793a5a31f59ac08ee95393108e6749bb1ed`](https://github.com/tradewithedge/swing-momentum-scanner/commit/9a409793a5a31f59ac08ee95393108e6749bb1ed). Verification on that exact revision passed all 24 lifecycle tests, the Streamlit scanner-entry smoke test, legacy schema-v1 restoration, Python compilation, and the whitespace checks. The tested files matched the GitHub revision.
+
 ## Immediate sequence
 
-1. Review and explicitly accept P2F.3 Lifecycle Hardening.
-2. P2G.1 — Validation Data Foundation, after P2F.3 acceptance.
-3. P2G.2 — Historical Outcome Engine.
-4. Forward Test Lab.
-5. P2H — Calibration.
-6. P2I — Portfolio / Risk Integration.
-7. P2J — Workflow Automation.
-8. v3.0 — Production freeze.
+1. P2G.1 — Validation Data Foundation. Design is authorized. Implementation awaits proposal approval.
+2. P2G.2 — Historical Outcome Engine.
+3. Forward Test Lab.
+4. P2H — Calibration.
+5. P2I — Portfolio / Risk Integration.
+6. P2J — Workflow Automation.
+7. v3.0 — Production freeze.
 
 The Alpaca data reliability benchmark remains planned under the shadow-provider policy.
 

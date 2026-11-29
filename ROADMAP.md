@@ -1,6 +1,6 @@
 # Regime-Aware Swing Momentum Scanner — Roadmap
 
-**Status date:** 2026-11-29
+**Status date:** 2026-11-30
 **App build in this revision:** `v7.12.0-P2F3-LIFECYCLE-HARDENING`
 
 ## Roadmap principle
@@ -63,7 +63,7 @@ No scoring weights, thresholds, provider roles or frozen gates change during 2E.
 # Phase 2F — Candidate Lifecycle / State Tracking
 
 - P2F.1 Candidate Lifecycle Foundation and P2F.2 Trigger State Foundation are implemented.
-- P2F.3 adds completed-session and price-data holds, per-candidate retry guards, conditional persistence, rediscovery and history checks, and protection for reserved ACTIVE state. Formal acceptance is pending.
+- P2F.3 adds completed-session and price-data holds, per-candidate retry guards, conditional persistence, rediscovery and history checks, and protection for reserved ACTIVE state. **Completed and accepted on 2026-11-30 MYT** at [`9a40979`](https://github.com/tradewithedge/swing-momentum-scanner/commit/9a409793a5a31f59ac08ee95393108e6749bb1ed).
 - Tracked candidate states are WATCH, DEVELOPING, READY, TRIGGER, and INVALIDATED. DISCOVERED and REDISCOVERED are history events. ACTIVE requires future verified position evidence. UNTRACKED is a display classification.
 - TRIGGER requires a later completed session to close strictly beyond the stored READY 20-day reference with volume ratio at least 1.50x. It still requires **VERIFY EVENT + STOP**.
 
@@ -78,9 +78,9 @@ Current roles remain frozen during benchmark:
 
 # Phase 2G — Historical Validation / Backtesting
 
-P2G.1 Validation Data Foundation begins after explicit P2F.3 acceptance. It will establish reproducible completed-session signal inputs and no-lookahead checks.
+P2G.1 Validation Data Foundation is the current milestone. Audit, architecture, and proposal are authorized. Implementation awaits explicit approval. The phase will establish reproducible completed-session snapshots, point-in-time data provenance where available, and no-lookahead checks.
 
-P2G.2 Historical Outcome Engine follows. Validate Candidate grade, Entry grade, regime, RS, stress resilience, contextual volume, extension, ATR, setup type, stop geometry, event proximity and data-confidence states.
+P2G.2 Historical Outcome Engine remains planned and follows the accepted P2G.1 foundation. Validate Candidate grade, Entry grade, regime, RS, stress resilience, contextual volume, extension, ATR, setup type, stop geometry, event proximity and data-confidence states.
 
 # Forward Test Lab
 
