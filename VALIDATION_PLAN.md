@@ -272,6 +272,8 @@ Every conclusion should be classified as:
 
 ## P2G.1 offline validation archive
 
+**P2G.1 acceptance establishes the validation infrastructure. It does not establish complete historical point-in-time data coverage or a statistically validated trading edge.**
+
 Use a Git checkout with the repository requirements installed. Prepare an evidence bundle as JSON with keys `context`, `rosters`, `members`, `bars`, and `events`. The executable synthetic example is `bundle()` in `tests/test_validation_archive.py`. From the repository root:
 
 ```sh
