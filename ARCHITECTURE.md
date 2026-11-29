@@ -1,7 +1,7 @@
 # Regime-Aware Swing Momentum Scanner — Architecture
 
-**Current formal baseline:** `v7.8.1-RETRIEVAL-RECOVERY-HOTFIX`  
-**Status date:** 2026-09-04
+**App build in this revision:** `v7.12.0-P2F3-LIFECYCLE-HARDENING`
+**Status date:** 2026-11-29
 
 ## 1. Architectural objective
 
@@ -87,18 +87,11 @@ A fully actionable ticker trade plan requires:
 
 Stop hard cap: **10%**.
 
-### Current encapsulation seam
+### Price-data confidence enforcement
 
-`compute_search_diagnostic()` can compute structural/actionable geometry before the final UI-level Price Data Confidence override.
+`compute_search_diagnostic()` applies the final confidence gate before returning. When blocked, its output is WAIT with no actionable levels.
 
-The UI currently corrects this safely by converting low-confidence results into a data issue and clearing actionable levels.
-
-Therefore:
-
-> **Current user-visible behavior = fail closed**  
-> **Diagnostic function alone = not yet self-contained fail closed**
-
-Before reuse in Phase 2F lifecycle, APIs, automation or backtesting, centralize the confidence gate.
+Lifecycle trusts the scanner's existing row-level price-confidence decision only for a healthy scan of the current completed XNYS session. It maintains independent per-candidate processing and records verified transitions in SQLite and optional GitHub schema-v1 JSON. The newest checkpoint takes precedence. A compatible same-session retry can complete pending rows. Divergent, incompatible same-session copies hold persistence until they can be reconciled. ACTIVE is reserved for future position evidence.
 
 ## 6. Scanner vs ticker actionability
 
@@ -141,7 +134,7 @@ IBKR remains:
 
 ## 10. Validation / regression architecture gap
 
-The repository does not yet contain a formal automated historical-validation engine or comprehensive regression test suite.
+The repository includes a deterministic lifecycle regression suite and a Streamlit scanner smoke test. The historical-validation engine and broader scanner regression coverage remain planned.
 
 Before v3.0, add repeatable regression tests around at least:
 

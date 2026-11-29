@@ -1,7 +1,7 @@
 # Regime-Aware Swing Momentum Scanner — Roadmap
 
-**Status date:** 2026-09-04  
-**Current formal baseline:** `v7.8.1-RETRIEVAL-RECOVERY-HOTFIX`
+**Status date:** 2026-11-29
+**App build in this revision:** `v7.12.0-P2F3-LIFECYCLE-HARDENING`
 
 ## Roadmap principle
 
@@ -9,7 +9,7 @@
 
 # Phase 2E.3 — Final Market Scanner Decision UX
 
-**Status:** NEXT
+**Status:** Implemented. Formal acceptance evidence is pending.
 
 ## Objective
 
@@ -62,11 +62,10 @@ No scoring weights, thresholds, provider roles or frozen gates change during 2E.
 
 # Phase 2F — Candidate Lifecycle / State Tracking
 
-Before lifecycle logic reuses ticker diagnostics, centralize the Price Data Confidence hard block so actionability cannot depend on UI-only enforcement.
-
-Proposed state machine:
-
-> `DISCOVERED → WATCH → DEVELOPING → READY → TRIGGER → ACTIVE / INVALIDATED`
+- P2F.1 Candidate Lifecycle Foundation and P2F.2 Trigger State Foundation are implemented.
+- P2F.3 adds completed-session and price-data holds, per-candidate retry guards, conditional persistence, rediscovery and history checks, and protection for reserved ACTIVE state. Formal acceptance is pending.
+- Tracked candidate states are WATCH, DEVELOPING, READY, TRIGGER, and INVALIDATED. DISCOVERED and REDISCOVERED are history events. ACTIVE requires future verified position evidence. UNTRACKED is a display classification.
+- TRIGGER requires a later completed session to close strictly beyond the stored READY 20-day reference with volume ratio at least 1.50x. It still requires **VERIFY EVENT + STOP**.
 
 # P1 — Alpaca Data Reliability Benchmark
 
@@ -79,9 +78,9 @@ Current roles remain frozen during benchmark:
 
 # Phase 2G — Historical Validation / Backtesting
 
-Validate Candidate grade, Entry grade, regime, RS, stress resilience, contextual volume, extension, ATR, setup type, stop geometry, event proximity and data-confidence states.
+P2G.1 Validation Data Foundation begins after explicit P2F.3 acceptance. It will establish reproducible completed-session signal inputs and no-lookahead checks.
 
-Also add repository-contained regression tests for frozen gates and reliability behavior.
+P2G.2 Historical Outcome Engine follows. Validate Candidate grade, Entry grade, regime, RS, stress resilience, contextual volume, extension, ATR, setup type, stop geometry, event proximity and data-confidence states.
 
 # Forward Test Lab
 

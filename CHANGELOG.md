@@ -1,5 +1,13 @@
 # Regime-Aware Swing Momentum Scanner — Changelog
 
+## 2026-11-29 — `v7.12.0-P2F3-LIFECYCLE-HARDENING`
+
+- Require a verified completed XNYS session and usable row data before advancing lifecycle.
+- Retry held candidates within the same session while preserving already processed records and events.
+- Reject stale or conflicting writes, preserve schema-v1 compatibility, and keep confirmed trigger evidence in history.
+- Keep ACTIVE reserved for verified position evidence and add deterministic lifecycle tests plus a Streamlit scanner-entry smoke test.
+- P2F.3 acceptance remains pending. P2G.1 follows acceptance.
+
 ## 2026-09-04 — Cold-Start Continuity Audit — PASS / FREEZE
 
 A fresh ChatGPT session with no prior project context reconstructed the project using only the GitHub repository documentation and current code.
@@ -62,6 +70,6 @@ It correctly identified:
 - Price Data Confidence visible
 - technical evidence below decision layer
 
-## Current NEXT
+## Next milestone
 
-> **Phase 2E.3 — Final Market Scanner Decision UX**
+> **P2G.1 — Validation Data Foundation**, after P2F.3 is accepted.

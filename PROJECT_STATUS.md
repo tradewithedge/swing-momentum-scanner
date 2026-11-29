@@ -1,8 +1,8 @@
 # Regime-Aware Swing Momentum Scanner — Project Status
 
-**Status date:** 2026-09-04  
-**Repository:** `tradewithedge/swing-momentum-scanner`  
-**Formal live baseline:** `v7.8.1-RETRIEVAL-RECOVERY-HOTFIX`  
+**Status date:** 2026-11-29
+**Repository:** `tradewithedge/swing-momentum-scanner`
+**App build in this revision:** `v7.12.0-P2F3-LIFECYCLE-HARDENING`
 **Scoring/data compatibility key:** `v7.4.5-P2C-FREEZE`
 
 ## Executive status
@@ -35,19 +35,19 @@ The project has largely completed the **reliable scanner** stage and is advanced
 | Trade Plan | Implemented | Entry, stop, targets, R multiples |
 | Completed-session protection | Strong | XNYS calendar normally used; documented fallback exists if calendar resolution is unavailable |
 | Price Data Confidence | Strong | User-visible decision is fail-closed |
-| Diagnostic encapsulation | Architecture seam | `compute_search_diagnostic()` is not itself fully data-confidence-gated; UI applies final confidence block |
+| Diagnostic encapsulation | Implemented | `compute_search_diagnostic()` applies the price-confidence block before returning |
 | Fundamental/Event Confidence | Good | UNKNOWN distinct from safe |
 | Provider health | Implemented | CORE / RECOVERY / UNIVERSE / ANCILLARY |
 | Circuit breakers | Implemented | Route-scoped containment |
 | Durable recovery | Implemented | GitHub last-good **scanner snapshot** recovery |
 | Responsive UX | Completed | Phase 2E.1 |
 | Decision-first ticker UX | Completed | Phase 2E.2 |
-| Final scanner UX | **NEXT** | Phase 2E.3 |
-| Candidate lifecycle | Planned | Phase 2F |
+| Final scanner UX | Implemented | P2E.3 formal acceptance evidence is still open |
+| Candidate lifecycle | P2F.3 implemented in this revision | P2F.1 and P2F.2 foundations retained. P2F.3 acceptance is pending |
 | Alpaca shadow benchmark | Planned | External connection tested |
 | IBKR portfolio/execution layer | Planned | External connection tested |
 | Historical validation | Major work remaining | Phase 2G |
-| Automated regression suite | Not yet present | Add during Phase 2G / production hardening |
+| Automated lifecycle regression suite | Available | Run `python -m unittest discover -s tests -v` from the repository root |
 | Calibration | Planned | Phase 2H |
 | Portfolio risk | Planned | Phase 2I |
 | Workflow automation | Planned | Phase 2J |
@@ -114,15 +114,11 @@ This means:
 
 > **price-ready candidate, not yet fully ACTIONABLE**
 
-Phase 2E.3 must make this distinction visually explicit.
+P2E.3 surfaces this distinction in the decision-first scanner.
 
-## Data-confidence encapsulation seam
+## Price-data confidence enforcement
 
-Current user-visible ticker behavior is correctly fail-closed: low data confidence suppresses actionable entry/stop/targets.
-
-However, the final data-confidence override is applied outside `compute_search_diagnostic()` in the UI flow.
-
-Future Phase 2F lifecycle, APIs, backtests or automation must not reuse the diagnostic function without reproducing or centralizing this block.
+`compute_search_diagnostic()` applies the gate before returning. A low-confidence result returns WAIT and clears actionable prices and reward-to-risk fields. The lifecycle consumes the scanner's price-confidence block and separately verifies the completed XNYS session and provider health.
 
 ## Candidate vs Entry feature-separation seam
 
@@ -147,14 +143,16 @@ It correctly identified the frozen baseline, compatibility key, Candidate/Entry/
 
 ## Immediate sequence
 
-1. Phase 2E.3 — Final Scanner UX
-2. Phase 2F — Candidate Lifecycle
-3. Alpaca Data Reliability Benchmark
-4. Phase 2G — Historical Validation / Backtesting + Forward Test Lab
-5. Phase 2H — Calibration
-6. Phase 2I — Portfolio / Risk Integration
-7. Phase 2J — Workflow Automation
-8. v3.0 — Production freeze
+1. Review and explicitly accept P2F.3 Lifecycle Hardening.
+2. P2G.1 — Validation Data Foundation, after P2F.3 acceptance.
+3. P2G.2 — Historical Outcome Engine.
+4. Forward Test Lab.
+5. P2H — Calibration.
+6. P2I — Portfolio / Risk Integration.
+7. P2J — Workflow Automation.
+8. v3.0 — Production freeze.
+
+The Alpaca data reliability benchmark remains planned under the shadow-provider policy.
 
 ## Development rule
 

@@ -1,4 +1,4 @@
-# Quality Engine v7.11.0 — Phase 2F.2 Trigger State Foundation
+# Quality Engine v7.12.0 — Phase 2F.3 Lifecycle Hardening
 
 import base64
 import hashlib
@@ -53,7 +53,7 @@ DIRECTORY_CACHE_TTL = 24 * 60 * 60
 # Phase 2D.1 changes transport/observability only, so it deliberately remains at the
 # Phase 2C freeze value to preserve compatible durable snapshots.
 ENGINE_VERSION = "v7.4.5-P2C-FREEZE"
-APP_BUILD_VERSION = "v7.11.0-P2F2-TRIGGER-FOUNDATION"
+APP_BUILD_VERSION = "v7.12.0-P2F3-LIFECYCLE-HARDENING"
 # Known scanner snapshots whose scoring/data schema is compatible with the current scanner.
 # Phase 2C changed ticker-level event/fundamental reliability, not scanner record/scoring semantics.
 COMPATIBLE_SCAN_SNAPSHOT_VERSIONS = {ENGINE_VERSION, "v7.3-P2B.2-WORKING"}
@@ -777,14 +777,16 @@ def scanner_transport_policy_rollup(transport_df):
     }
 
 
-def signal_session_health(signal_session=None):
-    """Separate completed-bar currency from provider/network health."""
+def signal_session_health(signal_session=None, *, require_xnys=False):
+    """Separate completed-bar currency from transport, with strict XNYS for lifecycle."""
     signal_session = st.session_state.get("scan_signal_session") if signal_session is None else signal_session
     if signal_session is None or pd.isna(signal_session):
         return "UNKNOWN", "No completed-session scan is loaded."
     try:
         actual = pd.Timestamp(signal_session).normalize()
-        expected = pd.Timestamp(expected_latest_completed_us_session()).normalize()
+        expected = pd.Timestamp(expected_latest_completed_us_session(require_xnys=require_xnys)).normalize()
+        if pd.isna(expected):
+            return "UNKNOWN", "The completed XNYS session could not be verified."
         if actual == expected:
             return "CURRENT", f"Signal session {actual:%d-%b-%Y} matches the latest completed XNYS session."
         if actual < expected:
@@ -1409,90 +1411,149 @@ def _empty_lifecycle_store(universe_name):
 
 
 def _normalize_lifecycle_store(store, universe_name):
-    if not isinstance(store, dict):
-        return _empty_lifecycle_store(universe_name)
-    if int(store.get("schema", -1)) != LIFECYCLE_SCHEMA:
-        return _empty_lifecycle_store(universe_name)
-    if str(store.get("universe_name", "")) != str(universe_name):
-        return _empty_lifecycle_store(universe_name)
-    records = store.get("records")
-    if not isinstance(records, dict):
-        records = {}
+    if not isinstance(store, dict) or store.get("schema") != LIFECYCLE_SCHEMA:
+        raise ValueError("Invalid lifecycle schema.")
+    if store.get("universe_name") != universe_name or not isinstance(store.get("records"), dict):
+        raise ValueError("Invalid lifecycle universe or records.")
+
+    session = _lifecycle_session_value(store.get("last_processed_session"))
+    records = store["records"]
+    if pd.isna(session) and (records or store.get("last_processed_session")):
+        raise ValueError("Invalid lifecycle checkpoint.")
+    for ticker, record in records.items():
+        if not isinstance(record, dict) or record.get("state") not in LIFECYCLE_DISPLAY_STATES:
+            raise ValueError(f"Invalid lifecycle record for {ticker}.")
+        last_seen = _lifecycle_session_value(record.get("last_seen_session"))
+        if record.get("last_seen_session") and (pd.isna(last_seen) or last_seen > session):
+            raise ValueError(f"Lifecycle record is ahead of its checkpoint for {ticker}.")
+        history = record.get("history", [])
+        if not isinstance(history, list) or len(history) > LIFECYCLE_HISTORY_LIMIT:
+            raise ValueError(f"Invalid lifecycle history for {ticker}.")
+        previous = pd.NaT
+        previous_state = None
+        for event in history:
+            date = _lifecycle_session_value(event.get("session")) if isinstance(event, dict) else pd.NaT
+            if (
+                pd.isna(date) or (pd.notna(previous) and date <= previous)
+                or date > session or (pd.notna(last_seen) and date > last_seen)
+                or event.get("to") not in LIFECYCLE_DISPLAY_STATES
+                or event.get("event") not in {"DISCOVERED", "REDISCOVERED", "TRANSITION"}
+                or (previous_state is not None and event.get("from") != previous_state)
+            ):
+                raise ValueError(f"Invalid lifecycle event order or state for {ticker}.")
+            previous, previous_state = date, event["to"]
+        if previous_state is not None and record["state"] not in {previous_state, "ACTIVE"}:
+            raise ValueError(f"Lifecycle state disagrees with its history for {ticker}.")
+
     return {
         "schema": LIFECYCLE_SCHEMA,
-        "universe_name": str(universe_name),
+        "universe_name": universe_name,
         "updated_at": str(store.get("updated_at", "") or ""),
-        "last_processed_session": store.get("last_processed_session"),
+        "last_processed_session": session.isoformat() if pd.notna(session) else None,
         "records": records,
     }
 
 
 def _lifecycle_session_value(value):
-    if value is None or value == "":
+    if not isinstance(value, (str, datetime, np.datetime64, pd.Timestamp)):
+        return pd.NaT
+    if isinstance(value, str) and not re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:T00:00:00)?", value):
         return pd.NaT
     try:
-        return pd.Timestamp(value).tz_localize(None).normalize()
-    except Exception:
+        date = pd.Timestamp(value)
+        return date.tz_localize(None) if date == date.normalize() else pd.NaT
+    except (ValueError, TypeError, OverflowError):
         return pd.NaT
 
 
-def save_local_candidate_lifecycle(universe_name, store):
-    try:
-        normalized = _normalize_lifecycle_store(store, universe_name)
-        with _state_db_connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO candidate_lifecycle (
-                    universe_name, updated_at, signal_session, schema_version, data_json
-                ) VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(universe_name) DO UPDATE SET
-                    updated_at=excluded.updated_at,
-                    signal_session=excluded.signal_session,
-                    schema_version=excluded.schema_version,
-                    data_json=excluded.data_json
-                """,
-                (
-                    universe_name,
-                    str(normalized.get("updated_at", "") or datetime.now().isoformat(timespec="seconds")),
-                    str(normalized.get("last_processed_session") or ""),
-                    LIFECYCLE_SCHEMA,
-                    json.dumps(normalized, default=_json_default, separators=(",", ":")),
-                ),
-            )
-            conn.commit()
-        return True, "Saved candidate lifecycle to local SQLite."
-    except Exception as exc:
-        return False, f"Local lifecycle save failed: {type(exc).__name__}: {exc}"
+def _lifecycle_checkpoint(store):
+    session = _lifecycle_session_value((store or {}).get("last_processed_session"))
+    return session if pd.notna(session) else pd.Timestamp.min
 
 
-def load_local_candidate_lifecycle(universe_name):
-    try:
-        with _state_db_connect() as conn:
-            row = conn.execute(
-                """
-                SELECT schema_version, data_json
-                FROM candidate_lifecycle
-                WHERE universe_name = ?
-                """,
-                (universe_name,),
-            ).fetchone()
-        if not row:
-            return None
-        schema_version, data_json = row
-        if int(schema_version) != LIFECYCLE_SCHEMA or not data_json:
-            return None
-        return _normalize_lifecycle_store(json.loads(data_json), universe_name)
-    except Exception:
+def _same_lifecycle_store(first, second):
+    if first is None or second is None:
+        return first is second
+    return (
+        _lifecycle_checkpoint(first) == _lifecycle_checkpoint(second)
+        and first["records"] == second["records"]
+    )
+
+
+def _extends_lifecycle_session(newer, older):
+    """A same-session retry may fill pending rows while preserving processed rows."""
+    session = _lifecycle_checkpoint(newer)
+    for ticker, prior in older["records"].items():
+        record = newer["records"].get(ticker)
+        if record == prior:
+            continue
+        if (
+            record is None or _lifecycle_session_value(record.get("last_seen_session")) != session
+            or not _lifecycle_session_value(prior.get("last_seen_session")) < session
+        ):
+            return False
+        history = prior.get("history", [])
+        new_history = record.get("history", [])
+        if new_history != history and (
+            not new_history or new_history[:-1] != history[-(LIFECYCLE_HISTORY_LIMIT - 1):]
+        ):
+            return False
+    return all(
+        _lifecycle_session_value(record.get("last_seen_session")) == session
+        for ticker, record in newer["records"].items() if ticker not in older["records"]
+    )
+
+
+class LifecycleConflict(Exception):
+    """A writer must reload and re-evaluate before advancing lifecycle."""
+
+
+def load_local_candidate_lifecycle(universe_name, conn=None):
+    if conn is None:
+        with _state_db_connect() as reader:
+            return load_local_candidate_lifecycle(universe_name, reader)
+    row = conn.execute(
+        "SELECT schema_version, data_json FROM candidate_lifecycle WHERE universe_name = ?",
+        (universe_name,),
+    ).fetchone()
+    if not row:
         return None
+    schema_version, data_json = row
+    if schema_version != LIFECYCLE_SCHEMA:
+        raise ValueError("Invalid SQLite lifecycle schema.")
+    return _normalize_lifecycle_store(json.loads(data_json), universe_name)
+
+
+def save_local_candidate_lifecycle(universe_name, store, expected):
+    with _state_db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = load_local_candidate_lifecycle(universe_name, conn)
+        if _same_lifecycle_store(current, store):
+            return "SQLite lifecycle already matches."
+        if not _same_lifecycle_store(current, expected) or _lifecycle_checkpoint(current) > _lifecycle_checkpoint(store):
+            raise LifecycleConflict("SQLite lifecycle changed before save.")
+        conn.execute(
+            """
+            INSERT INTO candidate_lifecycle (
+                universe_name, updated_at, signal_session, schema_version, data_json
+            ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(universe_name) DO UPDATE SET
+                updated_at=excluded.updated_at,
+                signal_session=excluded.signal_session,
+                schema_version=excluded.schema_version,
+                data_json=excluded.data_json
+            """,
+            (
+                universe_name, store["updated_at"], store["last_processed_session"],
+                LIFECYCLE_SCHEMA, json.dumps(store, default=_json_default, separators=(",", ":")),
+            ),
+        )
+    return "Saved lifecycle to SQLite."
 
 
 def _github_read_lifecycle_file(cfg, universe_name):
-    branch_ok, branch_message = _github_ensure_state_branch(cfg)
-    if not branch_ok:
-        return None, None, branch_message
     base = _github_api_base(cfg)
-    path = _lifecycle_durable_path(universe_name, cfg)
-    encoded_path = requests.utils.quote(path, safe="/")
+    encoded_path = requests.utils.quote(_lifecycle_durable_path(universe_name, cfg), safe="/")
     resp = http_get(
         "GitHub", f"{base}/contents/{encoded_path}",
         headers=_github_headers(cfg["token"]), params={"ref": cfg["branch"]},
@@ -1500,146 +1561,132 @@ def _github_read_lifecycle_file(cfg, universe_name):
         route="candidate lifecycle read",
     )
     if resp.status_code == 404:
-        return None, None, "No durable lifecycle record exists for this universe yet."
+        return None, None
     if resp.status_code != 200:
-        return None, None, f"GitHub lifecycle read failed ({resp.status_code})."
+        raise RuntimeError(f"GitHub lifecycle read failed ({resp.status_code}).")
     payload = resp.json()
     content = str(payload.get("content", "")).replace("\n", "")
-    if not content:
-        return None, payload.get("sha"), "GitHub lifecycle content was empty."
-    try:
-        decoded = base64.b64decode(content).decode("utf-8")
-        return _normalize_lifecycle_store(json.loads(decoded), universe_name), payload.get("sha"), ""
-    except Exception as exc:
-        return None, payload.get("sha"), f"GitHub lifecycle decode failed: {type(exc).__name__}."
+    sha = payload.get("sha")
+    if not content or not sha:
+        raise ValueError("Missing GitHub lifecycle content or SHA.")
+    decoded = base64.b64decode(content, validate=True).decode("utf-8")
+    return _normalize_lifecycle_store(json.loads(decoded), universe_name), sha
 
 
 def load_durable_candidate_lifecycle(universe_name):
     cfg = durable_store_config()
     if not cfg["configured"]:
-        return None, "Durable recovery is not configured."
+        return None, "Durable lifecycle is not configured."
     allowed, reason = _durable_universe_allowed(universe_name)
     if not allowed:
         return None, reason
-    try:
-        store, _, message = _github_read_lifecycle_file(cfg, universe_name)
-        if store is None:
-            return None, message
-        return store, "Loaded durable candidate lifecycle from GitHub."
-    except Exception as exc:
-        return None, f"Durable lifecycle load failed: {type(exc).__name__}: {exc}"
+    store, _ = _github_read_lifecycle_file(cfg, universe_name)
+    return store, ""
 
 
-def save_durable_candidate_lifecycle(universe_name, store):
+def save_durable_candidate_lifecycle(universe_name, store, expected):
     cfg = durable_store_config()
-    if not cfg["configured"]:
-        return False, "Durable lifecycle not configured; local lifecycle only."
-    allowed, reason = _durable_universe_allowed(universe_name)
-    if not allowed:
-        return False, reason
+    branch_ok, message = _github_ensure_state_branch(cfg)
+    if not branch_ok:
+        raise RuntimeError(message)
+    current, sha = _github_read_lifecycle_file(cfg, universe_name)
+    if _same_lifecycle_store(current, store):
+        return "GitHub lifecycle already matches."
+    if not _same_lifecycle_store(current, expected) or _lifecycle_checkpoint(current) > _lifecycle_checkpoint(store):
+        raise LifecycleConflict("GitHub lifecycle changed before save.")
 
-    normalized = _normalize_lifecycle_store(store, universe_name)
-    try:
-        branch_ok, branch_message = _github_ensure_state_branch(cfg)
-        if not branch_ok:
-            return False, branch_message
-
-        existing, existing_sha, _ = _github_read_lifecycle_file(cfg, universe_name)
-        if existing is not None:
-            existing_text = json.dumps(existing, default=_json_default, sort_keys=True, separators=(",", ":"))
-            new_text_sorted = json.dumps(normalized, default=_json_default, sort_keys=True, separators=(",", ":"))
-            if existing_text == new_text_sorted:
-                return True, "Durable candidate lifecycle already matches; no commit was needed."
-
-        text_json = json.dumps(normalized, default=_json_default, separators=(",", ":"))
-        body = {
-            "message": f"Update candidate lifecycle: {universe_name}",
-            "content": base64.b64encode(text_json.encode("utf-8")).decode("ascii"),
-            "branch": cfg["branch"],
-        }
-        if existing_sha:
-            body["sha"] = existing_sha
-
-        base = _github_api_base(cfg)
-        path = _lifecycle_durable_path(universe_name, cfg)
-        encoded_path = requests.utils.quote(path, safe="/")
-        resp = http_request(
-            "GitHub", "PUT", f"{base}/contents/{encoded_path}",
-            headers=_github_headers(cfg["token"]), json=body,
-            timeout=DURABLE_REQUEST_TIMEOUT, max_retries=0,
-            expected_statuses={200, 201, 409}, route="candidate lifecycle write",
-        )
-        if resp.status_code in {200, 201}:
-            return True, "Saved durable candidate lifecycle to GitHub."
-        if resp.status_code == 409:
-            latest, latest_sha, _ = _github_read_lifecycle_file(cfg, universe_name)
-            if latest is not None:
-                latest_text = json.dumps(latest, default=_json_default, sort_keys=True, separators=(",", ":"))
-                new_text_sorted = json.dumps(normalized, default=_json_default, sort_keys=True, separators=(",", ":"))
-                if latest_text == new_text_sorted:
-                    return True, "Durable candidate lifecycle was concurrently updated to the same state."
-            if latest_sha:
-                body["sha"] = latest_sha
-                retry = http_request(
-                    "GitHub", "PUT", f"{base}/contents/{encoded_path}",
-                    headers=_github_headers(cfg["token"]), json=body,
-                    timeout=DURABLE_REQUEST_TIMEOUT, max_retries=0,
-                    expected_statuses={200, 201}, route="candidate lifecycle conflict retry",
-                )
-                if retry.status_code in {200, 201}:
-                    return True, "Saved durable candidate lifecycle after retry."
-                return False, f"Durable lifecycle retry failed ({retry.status_code})."
-        return False, f"Durable lifecycle save failed ({resp.status_code})."
-    except Exception as exc:
-        return False, f"Durable lifecycle save failed: {type(exc).__name__}: {exc}"
+    encoded = json.dumps(store, default=_json_default, separators=(",", ":")).encode("utf-8")
+    body = {
+        "message": f"Update candidate lifecycle: {universe_name}",
+        "content": base64.b64encode(encoded).decode("ascii"),
+        "branch": cfg["branch"],
+    }
+    if sha:
+        body["sha"] = sha
+    base = _github_api_base(cfg)
+    path = requests.utils.quote(_lifecycle_durable_path(universe_name, cfg), safe="/")
+    resp = http_request(
+        "GitHub", "PUT", f"{base}/contents/{path}",
+        headers=_github_headers(cfg["token"]), json=body,
+        timeout=DURABLE_REQUEST_TIMEOUT, max_retries=0,
+        expected_statuses={200, 201, 409, 422}, route="candidate lifecycle write",
+    )
+    if resp.status_code in {200, 201}:
+        return "Saved lifecycle to GitHub."
+    if resp.status_code in {409, 422}:
+        try:
+            latest, latest_sha = _github_read_lifecycle_file(cfg, universe_name)
+        except Exception as exc:
+            raise LifecycleConflict("GitHub lifecycle could not be re-read after a rejected write.") from exc
+        if _same_lifecycle_store(latest, store):
+            raise LifecycleConflict("GitHub lifecycle was concurrently saved with the same state.")
+        if resp.status_code == 409 or latest_sha != sha:
+            raise LifecycleConflict("GitHub lifecycle changed during save.")
+    raise RuntimeError(f"GitHub lifecycle write failed ({resp.status_code}).")
 
 
 def load_best_candidate_lifecycle(universe_name):
+    stores = {}
+    messages = []
+    for source, load in (
+        ("SQLite", lambda: (load_local_candidate_lifecycle(universe_name), "")),
+        ("GitHub", lambda: load_durable_candidate_lifecycle(universe_name)),
+    ):
+        try:
+            store, message = load()
+        except Exception as exc:
+            messages.append(f"{source} lifecycle read failed: {exc}")
+            continue
+        if message:
+            messages.append(message)
+        else:
+            stores[source] = store
+
+    candidates = [(name, store) for name, store in stores.items() if store is not None]
     cached = st.session_state.candidate_lifecycle_cache.get(universe_name)
-    if isinstance(cached, dict):
-        return _normalize_lifecycle_store(cached, universe_name), "session cache"
+    if cached is not None:
+        candidates.append(("session cache", cached))
+    source, best = max(
+        candidates, key=lambda item: _lifecycle_checkpoint(item[1]),
+        default=("new store", _empty_lifecycle_store(universe_name)),
+    )
+    peers = [(name, store) for name, store in candidates if _lifecycle_checkpoint(store) == _lifecycle_checkpoint(best)]
+    winner = next((
+        (name, store) for name, store in peers
+        if all(_same_lifecycle_store(store, other) or _extends_lifecycle_session(store, other) for _, other in peers)
+    ), None)
+    conflict = bool(peers) and winner is None
+    if winner is not None:
+        source, best = winner
 
-    local = load_local_candidate_lifecycle(universe_name)
-    durable, durable_message = load_durable_candidate_lifecycle(universe_name)
+    if conflict:
+        messages.append("Lifecycle write held because same-session copies disagree.")
+    elif best is not cached:
+        st.session_state.candidate_lifecycle_cache[universe_name] = best
+    return best, stores, conflict, " ".join([f"Lifecycle loaded from {source}.", *messages])
 
-    candidates = []
-    if local is not None:
-        candidates.append(("local SQLite", local))
-    if durable is not None:
-        candidates.append(("GitHub durable store", durable))
 
-    if not candidates:
-        store = _empty_lifecycle_store(universe_name)
+def persist_candidate_lifecycle(universe_name, store, baselines):
+    messages = []
+    committed = False
+    for source, save in (
+        ("GitHub", save_durable_candidate_lifecycle),
+        ("SQLite", save_local_candidate_lifecycle),
+    ):
+        if source not in baselines:
+            continue
+        try:
+            messages.append(save(universe_name, store, baselines[source]))
+            committed = True
+        except LifecycleConflict:
+            if committed:
+                st.session_state.candidate_lifecycle_cache[universe_name] = store
+            raise
+        except Exception as exc:
+            messages.append(f"{source} lifecycle save failed: {exc}")
+    if committed:
         st.session_state.candidate_lifecycle_cache[universe_name] = store
-        return store, durable_message or "new lifecycle store"
-
-    def sort_key(item):
-        session = _lifecycle_session_value(item[1].get("last_processed_session"))
-        if pd.isna(session):
-            return pd.Timestamp.min
-        return session
-
-    source, store = max(candidates, key=sort_key)
-    store = _normalize_lifecycle_store(store, universe_name)
-    st.session_state.candidate_lifecycle_cache[universe_name] = store
-    return store, source
-
-
-def persist_candidate_lifecycle(universe_name, store):
-    normalized = _normalize_lifecycle_store(store, universe_name)
-    st.session_state.candidate_lifecycle_cache[universe_name] = normalized
-
-    local_ok, local_message = save_local_candidate_lifecycle(universe_name, normalized)
-    durable_ok, durable_message = save_durable_candidate_lifecycle(universe_name, normalized)
-
-    if durable_ok:
-        message = durable_message
-    elif local_ok:
-        message = f"{local_message} Durable copy unavailable: {durable_message}"
-    else:
-        message = f"{local_message} {durable_message}"
-    st.session_state.candidate_lifecycle_message = message
-    return local_ok or durable_ok, message
+    return committed, " ".join(messages)
 
 
 def _scanner_lifecycle_direction(row):
@@ -1664,7 +1711,7 @@ def _scanner_trigger_reference_level(row, direction):
     return value if np.isfinite(value) and value > 0 else None
 
 
-def _scanner_trigger_evaluation(row, prior_record, direction):
+def _scanner_trigger_evaluation(row, prior_record, direction, session):
     """Evaluate READY -> TRIGGER using the prior READY session's frozen 20D level.
 
     TRIGGER is intentionally price/volume confirmation only. It does not bypass the
@@ -1684,7 +1731,15 @@ def _scanner_trigger_evaluation(row, prior_record, direction):
     except Exception:
         reference = np.nan
 
-    if not np.isfinite(reference) or reference <= 0 or reference_direction != direction:
+    reference_date = _lifecycle_session_value(reference_session)
+    calendar = get_nyse_calendar()
+    if (
+        direction not in {"LONG", "SHORT"} or reference_direction != direction
+        or not np.isfinite(reference) or reference <= 0
+        or pd.isna(reference_date) or pd.isna(session) or reference_date >= session
+        or calendar is None or not calendar.first_session <= reference_date <= calendar.last_session
+        or not calendar.is_session(reference_date)
+    ):
         return False, (
             "READY — trigger reference will be established from this completed session; "
             f"future confirmation requires Volume Ratio ≥ {LIFECYCLE_TRIGGER_VOLUME_RATIO_MIN:.2f}x."
@@ -1701,7 +1756,7 @@ def _scanner_trigger_evaluation(row, prior_record, direction):
     except Exception:
         volume_ratio = np.nan
 
-    if not np.isfinite(close):
+    if not np.isfinite(close) or close <= 0:
         return False, "READY — current close is unavailable for trigger confirmation."
 
     price_break = close > reference if direction == "LONG" else close < reference
@@ -1732,19 +1787,14 @@ def _scanner_trigger_evaluation(row, prior_record, direction):
     )
 
 
-def _scanner_lifecycle_target(row, prior_record=None):
-    """Return (target_state, direction, note, update_allowed).
-
-    DATA HOLD never invalidates a prior setup. Missing/unreliable price data must
-    preserve the previous lifecycle state until reliable completed-session data returns.
-    """
+def _scanner_lifecycle_target(row, prior_record, session):
+    """Classify a candidate after its row and completed session pass validation."""
     prior_record = prior_record or {}
     prior_state = str(prior_record.get("state", "") or "")
     prior_direction = str(prior_record.get("direction", "") or "")
 
-    if bool(row.get("Price Data Block", False)):
-        preserved = prior_state if prior_state in LIFECYCLE_DISPLAY_STATES else "UNTRACKED"
-        return preserved, prior_direction, "DATA HOLD — lifecycle not advanced on low-confidence price data.", False
+    if prior_state == "ACTIVE":
+        return prior_state, prior_direction, "DATA HOLD — ACTIVE requires verified position evidence.", False
 
     direction = _scanner_lifecycle_direction(row)
     setup = str(row.get("Setup", "") or "")
@@ -1767,7 +1817,7 @@ def _scanner_lifecycle_target(row, prior_record=None):
     # Phase 2F.2: a TRIGGER can occur only from a prior READY state using the
     # prior completed READY session's frozen 20D level plus strong volume confirmation.
     if prior_state == "READY" and candidate_gate and price_ready:
-        triggered, trigger_note = _scanner_trigger_evaluation(row, prior_record, direction)
+        triggered, trigger_note = _scanner_trigger_evaluation(row, prior_record, direction, session)
         if triggered:
             return "TRIGGER", direction, trigger_note, True
         return "READY", direction, trigger_note, True
@@ -1795,171 +1845,234 @@ def _scanner_lifecycle_target(row, prior_record=None):
     return "WATCH", direction, "Directional watch candidate below the B+ actionability gate.", True
 
 
+def _lifecycle_row_hold(row, session):
+    blocked = row.get("Price Data Block")
+    if not isinstance(blocked, (bool, np.bool_)) or blocked:
+        return "DATA HOLD — blocked or missing price-confidence result."
+    if not all(isinstance(row.get(key), (bool, np.bool_)) for key in (
+        "Candidate Quality Gate Pass", "Price Entry Gate Pass",
+    )):
+        return "DATA HOLD — scanner decision gates are missing or invalid."
+    if _lifecycle_session_value(row.get("Latest Date")) != session:
+        return "DATA HOLD — latest price bar does not match the completed signal session."
+    return ""
+
+
+def _advance_candidate_lifecycle(rows, store, session):
+    records = dict(store["records"])
+    transition_count = 0
+    discovered_count = 0
+    updated = False
+    session_text = session.strftime("%Y-%m-%d")
+    for ticker, row in rows.items():
+        prior = records.get(ticker, {})
+        history = prior.get("history", [])
+        last_seen = prior.get("last_seen_session") or (history[-1]["session"] if history else None)
+        if _lifecycle_session_value(last_seen) == session:
+            continue
+        prior_state = str(prior.get("state", "") or "")
+        target_state, direction, note, update_allowed = _scanner_lifecycle_target(row, prior, session)
+
+        if not update_allowed:
+            continue
+        updated = True
+
+        history = list(prior.get("history") or [])
+        is_new = not prior
+        rediscovered = prior_state == "INVALIDATED" and target_state in LIFECYCLE_ACTIVE_STATES
+        state_changed = prior_state != target_state
+
+        first_seen = str(prior.get("first_seen_session", "") or session_text)
+        cycle_started = str(prior.get("cycle_started_session", "") or session_text)
+        if rediscovered:
+            cycle_started = session_text
+
+        if is_new:
+            event_label = "DISCOVERED"
+            discovered_count += 1
+        elif rediscovered:
+            event_label = f"REDISCOVERED → {target_state}"
+        elif state_changed:
+            event_label = f"{prior_state} → {target_state}"
+        else:
+            event_label = "—"
+
+        state_since = str(prior.get("state_since_session", "") or session_text)
+        if state_changed or is_new:
+            state_since = session_text
+
+        # Trigger reference is frozen from each completed READY session. A later
+        # session may confirm TRIGGER against this stored level; the current bar
+        # is never allowed to define and trigger against the same level.
+        trigger_reference_level = prior.get("trigger_reference_level")
+        trigger_reference_session = str(prior.get("trigger_reference_session", "") or "")
+        trigger_reference_direction = str(prior.get("trigger_reference_direction", "") or "")
+        trigger_confirmed_session = str(prior.get("trigger_confirmed_session", "") or "")
+        trigger_confirmed_close = prior.get("trigger_confirmed_close")
+        trigger_confirmed_volume_ratio = prior.get("trigger_confirmed_volume_ratio")
+
+        if target_state == "READY":
+            fresh_reference = _scanner_trigger_reference_level(row, direction)
+            trigger_reference_level = fresh_reference
+            trigger_reference_session = session_text if fresh_reference is not None else ""
+            trigger_reference_direction = direction if fresh_reference is not None else ""
+        elif target_state == "TRIGGER" and prior_state == "READY":
+            trigger_confirmed_session = session_text
+            trigger_confirmed_close = float(row.get("Close")) if pd.notna(row.get("Close")) else None
+            trigger_confirmed_volume_ratio = float(row.get("Volume Ratio")) if pd.notna(row.get("Volume Ratio")) else None
+        elif target_state in {"WATCH", "DEVELOPING", "INVALIDATED"}:
+            trigger_reference_level = None
+            trigger_reference_session = ""
+            trigger_reference_direction = ""
+
+        if target_state != "TRIGGER":
+            trigger_confirmed_session = ""
+            trigger_confirmed_close = None
+            trigger_confirmed_volume_ratio = None
+
+        if is_new or state_changed:
+            history_event = {
+                "session": session_text,
+                "event": "DISCOVERED" if is_new else ("REDISCOVERED" if rediscovered else "TRANSITION"),
+                "from": "NEW" if is_new else prior_state,
+                "to": target_state,
+                "direction": direction,
+                "candidate_quality": str(row.get("Candidate Quality", "") or ""),
+                "entry_status": str(row.get("Entry Status", "") or ""),
+                "action": str(row.get("Action", "") or ""),
+                "reason": str(note or row.get("Main Reason", "") or ""),
+            }
+            if target_state == "TRIGGER":
+                history_event.update(
+                    {
+                        "trigger_reference_level": trigger_reference_level,
+                        "trigger_reference_session": trigger_reference_session,
+                        "trigger_close": trigger_confirmed_close,
+                        "trigger_volume_ratio": trigger_confirmed_volume_ratio,
+                        "trigger_volume_threshold": LIFECYCLE_TRIGGER_VOLUME_RATIO_MIN,
+                    }
+                )
+            history.append(history_event)
+            history = history[-LIFECYCLE_HISTORY_LIMIT:]
+            transition_count += 1
+
+        records[ticker] = {
+            "ticker": ticker,
+            "direction": direction or str(prior.get("direction", "") or ""),
+            "state": target_state,
+            "previous_state": prior_state or "NEW",
+            "first_seen_session": first_seen,
+            "cycle_started_session": cycle_started,
+            "state_since_session": state_since,
+            "last_seen_session": session_text,
+            "last_event": event_label,
+            "candidate_quality": str(row.get("Candidate Quality", "") or ""),
+            "entry_status": str(row.get("Entry Status", "") or ""),
+            "action": str(row.get("Action", "") or ""),
+            "main_reason": str(note or row.get("Main Reason", "") or ""),
+            "quality_score": float(row.get("Quality Score")) if pd.notna(row.get("Quality Score")) else None,
+            "rank": int(row.get("Rank")) if pd.notna(row.get("Rank")) else None,
+            "setup": str(row.get("Setup", "") or ""),
+            "setup_type": str(row.get("Setup Type", "") or ""),
+            "trigger_reference_level": trigger_reference_level,
+            "trigger_reference_session": trigger_reference_session,
+            "trigger_reference_direction": trigger_reference_direction,
+            "trigger_confirmed_session": trigger_confirmed_session,
+            "trigger_confirmed_close": trigger_confirmed_close,
+            "trigger_confirmed_volume_ratio": trigger_confirmed_volume_ratio,
+            "history": history,
+        }
+
+    if not updated:
+        return None, 0, 0
+    return {
+        **store,
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+        "last_processed_session": session.isoformat(),
+        "records": records,
+    }, transition_count, discovered_count
+
+
 def attach_candidate_lifecycle(ranked_df, universe_name, signal_session, provider_health):
-    """Attach persistent lifecycle state without changing scanner scores or actionability.
-
-    DISCOVERED is recorded as an event when a ticker first enters the lifecycle.
-    Current state is immediately classified as WATCH / DEVELOPING / READY so a newly
-    found price-ready candidate is not artificially delayed for one session.
-
-    Phase 2F.2 adds TRIGGER only after a prior READY session has frozen its 20D
-    breakout/breakdown level and a later completed session closes beyond that level
-    with Volume Ratio >= 1.50x. TRIGGER still requires VERIFY EVENT + STOP. ACTIVE
-    remains reserved for later portfolio/position evidence.
-    """
+    """Attach candidate state and persist only eligible completed-session updates."""
     if ranked_df is None or ranked_df.empty:
         return ranked_df, {"status": "EMPTY", "message": "No ranked rows for lifecycle tracking.", "transitions": 0}
 
     x = ranked_df.copy()
-    store, source = load_best_candidate_lifecycle(universe_name)
-    records = dict(store.get("records") or {})
+    session = _lifecycle_session_value(signal_session)
+    health = str((provider_health or {}).get("status", "UNKNOWN") or "UNKNOWN").upper()
+    scan_hold = ""
+    if health != "HEALTHY":
+        scan_hold = f"DATA HOLD — Scan Data Health is {health}."
+    elif pd.isna(session) or signal_session_health(session, require_xnys=True)[0] != "CURRENT":
+        scan_hold = "DATA HOLD — waiting for a verified current, completed XNYS session."
 
-    current_session = _lifecycle_session_value(signal_session)
-    stored_session = _lifecycle_session_value(store.get("last_processed_session"))
-    health_status = str((provider_health or {}).get("status", "UNKNOWN") or "UNKNOWN").upper()
-
-    can_advance = (
-        pd.notna(current_session)
-        and health_status == "HEALTHY"
-        and (pd.isna(stored_session) or current_session > stored_session)
-    )
+    # Group before advancing so conflicting input cannot create a second transition.
+    rows, holds = {}, {}
+    for _, row in x.iterrows():
+        ticker = clean_symbol(row.get("Ticker", ""))
+        if not ticker or ticker in holds:
+            continue
+        hold = _lifecycle_row_hold(row, session) if not scan_hold else scan_hold
+        if ticker in rows and not rows[ticker].equals(row):
+            hold = "DATA HOLD — conflicting rows for this ticker."
+        if hold:
+            holds[ticker] = hold
+            rows.pop(ticker, None)
+        else:
+            rows[ticker] = row
 
     transition_count = 0
-    discovered_count = 0
-
-    if can_advance:
-        session_text = current_session.strftime("%Y-%m-%d")
-        for _, row in x.iterrows():
-            ticker = str(row.get("Ticker", "") or "").strip().upper()
-            if not ticker:
-                continue
-
-            prior = dict(records.get(ticker) or {})
-            prior_state = str(prior.get("state", "") or "")
-            target_state, direction, note, update_allowed = _scanner_lifecycle_target(row, prior)
-
-            if not update_allowed and target_state == "UNTRACKED":
-                continue
-
-            if not update_allowed:
-                # Reliable state is unknown; preserve prior record unchanged.
-                continue
-
-            history = list(prior.get("history") or [])
-            is_new = not prior
-            rediscovered = prior_state == "INVALIDATED" and target_state in LIFECYCLE_ACTIVE_STATES
-            state_changed = prior_state != target_state
-
-            first_seen = str(prior.get("first_seen_session", "") or session_text)
-            cycle_started = str(prior.get("cycle_started_session", "") or session_text)
-            if rediscovered:
-                cycle_started = session_text
-
-            if is_new:
-                event_label = "DISCOVERED"
-                discovered_count += 1
-            elif rediscovered:
-                event_label = f"REDISCOVERED → {target_state}"
-            elif state_changed:
-                event_label = f"{prior_state} → {target_state}"
-            else:
-                event_label = "—"
-
-            state_since = str(prior.get("state_since_session", "") or session_text)
-            if state_changed or is_new:
-                state_since = session_text
-
-            # Trigger reference is frozen from each completed READY session. A later
-            # session may confirm TRIGGER against this stored level; the current bar
-            # is never allowed to define and trigger against the same level.
-            trigger_reference_level = prior.get("trigger_reference_level")
-            trigger_reference_session = str(prior.get("trigger_reference_session", "") or "")
-            trigger_reference_direction = str(prior.get("trigger_reference_direction", "") or "")
-            trigger_confirmed_session = str(prior.get("trigger_confirmed_session", "") or "")
-            trigger_confirmed_close = prior.get("trigger_confirmed_close")
-            trigger_confirmed_volume_ratio = prior.get("trigger_confirmed_volume_ratio")
-
-            if target_state == "READY":
-                fresh_reference = _scanner_trigger_reference_level(row, direction)
-                if fresh_reference is not None:
-                    trigger_reference_level = fresh_reference
-                    trigger_reference_session = session_text
-                    trigger_reference_direction = direction
-            elif target_state == "TRIGGER" and prior_state == "READY":
-                trigger_confirmed_session = session_text
-                trigger_confirmed_close = float(row.get("Close")) if pd.notna(row.get("Close")) else None
-                trigger_confirmed_volume_ratio = float(row.get("Volume Ratio")) if pd.notna(row.get("Volume Ratio")) else None
-            elif target_state in {"WATCH", "DEVELOPING", "INVALIDATED"}:
-                trigger_reference_level = None
-                trigger_reference_session = ""
-                trigger_reference_direction = ""
-
-            if is_new or state_changed:
-                history_event = {
-                    "session": session_text,
-                    "event": "DISCOVERED" if is_new else ("REDISCOVERED" if rediscovered else "TRANSITION"),
-                    "from": "NEW" if is_new else prior_state,
-                    "to": target_state,
-                    "direction": direction,
-                    "candidate_quality": str(row.get("Candidate Quality", "") or ""),
-                    "entry_status": str(row.get("Entry Status", "") or ""),
-                    "action": str(row.get("Action", "") or ""),
-                    "reason": str(note or row.get("Main Reason", "") or ""),
-                }
-                if target_state == "TRIGGER":
-                    history_event.update(
-                        {
-                            "trigger_reference_level": trigger_reference_level,
-                            "trigger_reference_session": trigger_reference_session,
-                            "trigger_close": trigger_confirmed_close,
-                            "trigger_volume_ratio": trigger_confirmed_volume_ratio,
-                            "trigger_volume_threshold": LIFECYCLE_TRIGGER_VOLUME_RATIO_MIN,
-                        }
-                    )
-                history.append(history_event)
-                history = history[-LIFECYCLE_HISTORY_LIMIT:]
-                transition_count += 1
-
-            records[ticker] = {
-                "ticker": ticker,
-                "direction": direction or str(prior.get("direction", "") or ""),
-                "state": target_state,
-                "previous_state": prior_state or "NEW",
-                "first_seen_session": first_seen,
-                "cycle_started_session": cycle_started,
-                "state_since_session": state_since,
-                "last_seen_session": session_text,
-                "last_event": event_label,
-                "candidate_quality": str(row.get("Candidate Quality", "") or ""),
-                "entry_status": str(row.get("Entry Status", "") or ""),
-                "action": str(row.get("Action", "") or ""),
-                "main_reason": str(note or row.get("Main Reason", "") or ""),
-                "quality_score": float(row.get("Quality Score")) if pd.notna(row.get("Quality Score")) else None,
-                "rank": int(row.get("Rank")) if pd.notna(row.get("Rank")) else None,
-                "setup": str(row.get("Setup", "") or ""),
-                "setup_type": str(row.get("Setup Type", "") or ""),
-                "trigger_reference_level": trigger_reference_level,
-                "trigger_reference_session": trigger_reference_session,
-                "trigger_reference_direction": trigger_reference_direction,
-                "trigger_confirmed_session": trigger_confirmed_session,
-                "trigger_confirmed_close": trigger_confirmed_close,
-                "trigger_confirmed_volume_ratio": trigger_confirmed_volume_ratio,
-                "history": history,
-            }
-
-        store = {
-            "schema": LIFECYCLE_SCHEMA,
-            "universe_name": str(universe_name),
-            "updated_at": datetime.now().isoformat(timespec="seconds"),
-            "last_processed_session": current_session.isoformat(),
-            "records": records,
-        }
-        _, persist_message = persist_candidate_lifecycle(universe_name, store)
-        source = "updated"
+    status = "HOLD"
+    cached = st.session_state.candidate_lifecycle_cache.get(universe_name)
+    if cached is not None and (scan_hold or not rows):
+        store = cached
+        message = "Lifecycle loaded from session cache."
     else:
-        persist_message = ""
-        st.session_state.candidate_lifecycle_cache[universe_name] = store
+        store, baselines, conflict, message = load_best_candidate_lifecycle(universe_name)
+        # A rejected conditional write gets one re-evaluation against the winning store.
+        for _ in range(2):
+            if not rows or conflict:
+                break
+            if session < _lifecycle_checkpoint(store):
+                status = "CURRENT"
+                message += " Older session ignored."
+                break
+            proposed, transitions, discoveries = _advance_candidate_lifecycle(rows, store, session)
+            if proposed is None:
+                if not holds:
+                    status = "CURRENT"
+                break
+            try:
+                saved, detail = persist_candidate_lifecycle(universe_name, proposed, baselines)
+            except LifecycleConflict as exc:
+                compared = baselines.keys()
+                store, baselines, conflict, message = load_best_candidate_lifecycle(universe_name)
+                message += f" {exc}"
+                if not compared <= baselines.keys():
+                    message += " Lifecycle retry held because a comparison store is unavailable."
+                    break
+                continue
+            if saved:
+                store = proposed
+                transition_count = transitions
+                status = "UPDATED"
+                message += (
+                    f" Lifecycle advanced for {session:%d-%b-%Y}: {transitions} event(s), "
+                    f"including {discoveries} discoveries."
+                )
+            else:
+                status = "SAVE FAILED"
+                message += " No lifecycle write was confirmed."
+            if detail:
+                message += f" {detail}"
+            break
+    if scan_hold:
+        message += f" {scan_hold}"
+    elif holds:
+        message += f" DATA HOLD for {len(holds)} ticker(s)."
 
+    records = store["records"]
     lifecycle_states = []
     lifecycle_events = []
     lifecycle_previous = []
@@ -1972,24 +2085,32 @@ def attach_candidate_lifecycle(ranked_df, universe_name, signal_session, provide
     lifecycle_notes = []
 
     for _, row in x.iterrows():
-        ticker = str(row.get("Ticker", "") or "").strip().upper()
-        record = dict(records.get(ticker) or {})
-        target_state, _, target_note, update_allowed = _scanner_lifecycle_target(row, record)
+        ticker = clean_symbol(row.get("Ticker", ""))
+        record = records.get(ticker, {})
+        hold = (
+            scan_hold or holds.get(ticker, "") or _lifecycle_row_hold(row, session)
+        )
 
         if record:
-            state = str(record.get("state", "") or target_state or "UNTRACKED")
+            state = record["state"]
             event = str(record.get("last_event", "—") or "—")
             previous = str(record.get("previous_state", "") or "—")
             since = str(record.get("state_since_session", "") or "—")
             first_seen = str(record.get("first_seen_session", "") or "—")
             trigger_level = record.get("trigger_reference_level")
             trigger_reference_session = str(record.get("trigger_reference_session", "") or "—")
-            trigger_confirmed_session = str(record.get("trigger_confirmed_session", "") or "—")
-            trigger_confirmed_volume = record.get("trigger_confirmed_volume_ratio")
-            note = target_note if not update_allowed and "DATA HOLD" in target_note else str(record.get("main_reason", "") or target_note)
+            trigger_confirmed_session = "—"
+            trigger_confirmed_volume = None
+            if state == "TRIGGER":
+                trigger_confirmed_session = str(record.get("trigger_confirmed_session", "") or "—")
+                trigger_confirmed_volume = record.get("trigger_confirmed_volume_ratio")
+            note = hold or record.get("main_reason", "")
+            if state == "ACTIVE":
+                state = "UNTRACKED"
+                note = "DATA HOLD — restored ACTIVE is unverified; position evidence required."
         else:
-            state = target_state if target_state != "UNTRACKED" else "UNTRACKED"
-            event = "NOT RECORDED" if state != "UNTRACKED" else "—"
+            state = "UNTRACKED"
+            event = "—"
             previous = "—"
             since = "—"
             first_seen = "—"
@@ -1997,7 +2118,7 @@ def attach_candidate_lifecycle(ranked_df, universe_name, signal_session, provide
             trigger_reference_session = "—"
             trigger_confirmed_session = "—"
             trigger_confirmed_volume = None
-            note = target_note
+            note = hold or "Not currently in the tracked candidate lifecycle."
 
         lifecycle_states.append(state)
         lifecycle_events.append(event)
@@ -2020,27 +2141,6 @@ def attach_candidate_lifecycle(ranked_df, universe_name, signal_session, provide
     x["Lifecycle Trigger Confirmed"] = lifecycle_trigger_confirmed_sessions
     x["Lifecycle Trigger Volume"] = pd.to_numeric(pd.Series(lifecycle_trigger_confirmed_volumes, index=x.index), errors="coerce")
     x["Lifecycle Note"] = lifecycle_notes
-
-    if can_advance:
-        message = (
-            f"Lifecycle advanced for completed session {current_session:%d-%b-%Y}: "
-            f"{transition_count} discovery/transition event(s), including {discovered_count} newly discovered."
-        )
-        if persist_message:
-            message += " " + persist_message
-        status = "UPDATED"
-    elif health_status != "HEALTHY":
-        message = (
-            f"Lifecycle loaded from {source}; state was not advanced because Scan Data Health is {health_status}. "
-            "Recovered/degraded data never invalidates or advances lifecycle state."
-        )
-        status = "HOLD"
-    elif pd.notna(current_session) and pd.notna(stored_session) and current_session <= stored_session:
-        message = f"Lifecycle already processed through {stored_session:%d-%b-%Y}; no duplicate transition was recorded."
-        status = "CURRENT"
-    else:
-        message = f"Lifecycle loaded from {source}; waiting for a reliable completed-session scan."
-        status = "HOLD"
 
     st.session_state.candidate_lifecycle_message = message
     return x, {"status": status, "message": message, "transitions": transition_count}
@@ -3684,7 +3784,7 @@ def _now_new_york(now=None):
         return pd.Timestamp.now(tz="America/New_York")
 
 
-def expected_latest_completed_us_session(now=None):
+def expected_latest_completed_us_session(now=None, *, require_xnys=False):
     """Return the latest US equity session safe to use for completed-daily signals.
 
     Phase 2A uses the XNYS exchange calendar when available, so weekends, exchange
@@ -3715,6 +3815,9 @@ def expected_latest_completed_us_session(now=None):
             # Fall through to conservative legacy behavior if the calendar itself
             # cannot answer an out-of-range or malformed date request.
             pass
+
+    if require_xnys:
+        return pd.NaT
 
     # Deployment-safe fallback. This is intentionally conservative and is no longer
     # the preferred path once exchange_calendars is installed in the app environment.
@@ -7625,7 +7728,7 @@ with scanner_tab:
             f"{LIFECYCLE_TRIGGER_VOLUME_RATIO_MIN:.2f}x. TRIGGER still means **VERIFY EVENT + STOP**, not fully ACTIONABLE; "
             "ACTIVE remains reserved for later portfolio verification."
         )
-        if lifecycle_meta.get("status") == "HOLD":
+        if lifecycle_meta.get("status") in {"HOLD", "SAVE FAILED"}:
             st.warning(lifecycle_meta.get("message", "Lifecycle is on hold."))
         else:
             st.caption(lifecycle_meta.get("message", ""))
