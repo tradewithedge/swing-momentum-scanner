@@ -1,7 +1,7 @@
 # Regime-Aware Swing Momentum Scanner — Validation Plan
 
 **Primary phase:** 2G Historical Validation / Backtesting  
-**Status:** P2G.1 implemented, pending acceptance. P2G.2 remains planned.
+**Status:** P2G.1 accepted. P2G.2 engineering through Gate 4 authorized. Gates 5–6 await separate authorization.
 
 ## Objective
 
@@ -292,3 +292,35 @@ Use the capture command with `--supersedes PREVIOUS_ID` to link a correction. Ve
 - Event revisions carry the contemporary earnings schedule and certainty, including known future scheduled events. Market-wide rows preserve price readiness separately from the event assessment. Missing evidence yields UNKNOWN. Event-safe fills or trades cannot be inferred.
 - The archive saves one immutable record per manifest hash, including input hashes, dependency versions, source commit, calendar, configuration, coverage and signal hash. Every expected member has a row or a missing-member reason. Inspect ranking completeness and evidence class before pooling observations. Partial ranks describe only the observed cross section.
 - Lifecycle storage is independent. P2G.1 captures no subsequent outcomes. Acceptance uses synthetic parity, cutoff, immutability, corruption, restore and network-denial tests; real historical point-in-time coverage is a separate data-acquisition question.
+
+## P2G.2 engineering capture
+
+Use a clean Git checkout and its installed requirements. The frozen contract is
+[P2G2_MEASUREMENT_POLICY.md](P2G2_MEASUREMENT_POLICY.md). Only synthetic engineering
+inputs are supported. Select an immutable source snapshot. Keep the outcome database
+separate from the signal database and live scanner storage.
+
+```sh
+python historical_outcome_store.py capture signals.sqlite outcomes.sqlite SNAPSHOT_ID synthetic-bundle.json
+python historical_outcome_store.py verify outcomes.sqlite OUTCOME_ID
+```
+
+The capture command returns the ordered list of exact outcome IDs. Keep this list
+with the registration for engineering replay. A bundle has a registration with scope
+`synthetic-engineering`, UTC cutoff and three inclusive date intervals (`development`,
+`validation`, `holdout`), and an artifacts mapping keyed by every snapshot security ID.
+Each artifact holds base64 original JSON bytes and their SHA-256. It supplies a single
+source/vintage ledger with bars, action coverage, actions, aliases, terminal evidence,
+gaps and an optional frozen plan. See the executable examples in
+`tests/test_historical_outcomes.py` and `tests/test_historical_outcome_store.py`.
+An empty member ledger preserves denominator rows. Input OHLC must be raw regular-session
+USD. Recover vendor-adjusted prices independently before import. Keep the original
+vendor evidence upstream; only synthetic ledger bytes are exercised in engineering.
+
+To correct previously recorded logical keys, pass `--parents parents.json --reason TEXT`.
+The mapping uses SHA-256 of canonical logical keys and the prior exact IDs.
+Divergent children stay visible in the corrections table. Pin the ID you intend
+to verify. Use `verify ... --as-of UTC_TIMESTAMP` to require that the record already
+existed at that time. Replay requires the original calculation checkout and dependencies.
+
+Gate 4 covers synthetic engineering only. No historical cohort has been qualified.

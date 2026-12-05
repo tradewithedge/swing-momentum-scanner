@@ -78,9 +78,9 @@ Current roles remain frozen during benchmark:
 
 # Phase 2G — Historical Validation / Backtesting
 
-P2G.1 Validation Data Foundation is the current milestone. Offline replay and the validation archive are implemented. Acceptance is pending. The phase will establish reproducible completed-session snapshots, point-in-time data provenance where available, and no-lookahead checks.
+P2G.1 Validation Data Foundation is accepted and closed. Offline replay and the schema-v1 validation archive remain the signal source.
 
-P2G.2 Historical Outcome Engine remains planned and follows the accepted P2G.1 foundation. Validate Candidate grade, Entry grade, regime, RS, stress resilience, contextual volume, extension, ATR, setup type, stop geometry, event proximity and data-confidence states.
+P2G.2 Historical Outcome Engine is authorized through engineering Gate 4. The frozen measurement contract covers synthetic 5/10/20-session labels and separately gated modeled plans. Gate 5 historical-data qualification and Gate 6 results release await separate authorization. Engineering verification establishes neither real historical PIT coverage nor a validated trading edge.
 
 # Forward Test Lab
 

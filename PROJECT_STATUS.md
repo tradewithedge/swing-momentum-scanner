@@ -46,7 +46,7 @@ The project has largely completed the **reliable scanner** stage and is advanced
 | Candidate lifecycle | **P2F.3 completed and accepted** | P2F.1 and P2F.2 foundations retained. Accepted on 2026-11-30 MYT |
 | Alpaca shadow benchmark | Planned | External connection tested |
 | IBKR portfolio/execution layer | Planned | External connection tested |
-| Historical validation | P2G.1 foundation implemented | Acceptance pending. P2G.2 remains planned |
+| Historical validation | P2G.1 foundation accepted | P2G.2 engineering through Gate 4 authorized; historical qualification awaits separate approval |
 | Automated lifecycle regression suite | Available | Run `python -m unittest discover -s tests -v` from the repository root |
 | Calibration | Planned | Phase 2H |
 | Portfolio risk | Planned | Phase 2I |
@@ -147,8 +147,8 @@ It correctly identified the frozen baseline, compatibility key, Candidate/Entry/
 
 ## Immediate sequence
 
-1. P2G.1 — Validation Data Foundation. Offline replay and the archive are implemented. Acceptance is pending.
-2. P2G.2 — Historical Outcome Engine.
+1. P2G.1 — Validation Data Foundation. Accepted and closed.
+2. P2G.2 — Historical Outcome Engine. Synthetic engineering through Gate 4; Gates 5–6 remain unauthorized.
 3. Forward Test Lab.
 4. P2H — Calibration.
 5. P2I — Portfolio / Risk Integration.
